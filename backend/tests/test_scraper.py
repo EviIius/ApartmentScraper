@@ -1,213 +1,99 @@
-"""Unit tests for scraper.py – all network calls are mocked."""
+"""Unit tests for rental scraper helpers."""
 
 import os
 import sys
 
-import pytest
-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from scraper import _parse_new, _parse_old, scrape_craigslist_housing
-
-# ---------------------------------------------------------------------------
-# HTML fixtures
-# ---------------------------------------------------------------------------
-
-OLD_LISTING_HTML = """
-<li class="result-row" data-pid="123">
-  <p class="result-info">
-    <a class="result-title hdrlnk" href="https://sfbay.craigslist.org/apa/123.html">
-      Sunny 2BR near BART
-    </a>
-    <span class="result-meta">
-      <span class="result-price">$2,200</span>
-      <span class="result-hood"> (Mission District) </span>
-      <span class="housing">2br - 900ft²</span>
-      <time class="result-date" datetime="2024-01-15T10:00:00">Jan 15</time>
-    </span>
-  </p>
-</li>
-"""
-
-NEW_LISTING_HTML = """
-<li class="cl-search-result cl-search-view-mode-gallery">
-  <div class="gallery-card">
-    <a class="posting-title cl-app-anchor" href="https://sfbay.craigslist.org/apa/456.html">
-      <span class="label">Modern Studio Downtown</span>
-    </a>
-    <span class="priceinfo">$1,650</span>
-    <div class="meta">
-      <span>SoMa</span>
-      <span>1br</span>
-      <span>550ft2</span>
-      <time datetime="2024-01-16T08:00:00">Jan 16</time>
-    </div>
-  </div>
-</li>
-"""
-
-EMPTY_LISTING_HTML = "<li class='result-row'></li>"
+from scraper import (
+    SCRAPE_SOURCES,
+    _parse_apartments_placards,
+    _parse_cl_housing,
+    _parse_marketplace_html,
+    scrape_charlotte_rentals,
+)
 
 
-# ---------------------------------------------------------------------------
-# _parse_old
-# ---------------------------------------------------------------------------
-
-class TestParseOld:
-    def _parse(self, html):
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html, "lxml")
-        item = soup.find("li")
-        return _parse_old(item)
-
-    def test_title(self):
-        result = self._parse(OLD_LISTING_HTML)
-        assert result is not None
-        assert "Sunny 2BR" in result["title"]
-
-    def test_price(self):
-        result = self._parse(OLD_LISTING_HTML)
-        assert result["price"] == "$2,200"
-
-    def test_location(self):
-        result = self._parse(OLD_LISTING_HTML)
-        assert "Mission" in result["location"]
-
-    def test_bedrooms(self):
-        result = self._parse(OLD_LISTING_HTML)
-        assert result["bedrooms"] == "2"
-
-    def test_sqft(self):
-        result = self._parse(OLD_LISTING_HTML)
-        assert result["sqft"] == "900"
-
-    def test_url(self):
-        result = self._parse(OLD_LISTING_HTML)
-        assert "craigslist.org" in result["url"]
-
-    def test_date_posted(self):
-        result = self._parse(OLD_LISTING_HTML)
-        assert result["date_posted"] == "2024-01-15T10:00:00"
-
-    def test_returns_none_for_empty_item(self):
-        result = self._parse(EMPTY_LISTING_HTML)
-        assert result is None
+def test_parse_cl_housing_extracts_beds_and_baths():
+    assert _parse_cl_housing("2br 1.5ba - 900ft2") == ("2", "1.5")
 
 
-# ---------------------------------------------------------------------------
-# _parse_new
-# ---------------------------------------------------------------------------
-
-class TestParseNew:
-    def _parse(self, html):
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html, "lxml")
-        item = soup.find("li")
-        return _parse_new(item)
-
-    def test_title(self):
-        result = self._parse(NEW_LISTING_HTML)
-        assert result is not None
-        assert "Modern Studio" in result["title"]
-
-    def test_price(self):
-        result = self._parse(NEW_LISTING_HTML)
-        assert result["price"] == "$1,650"
-
-    def test_location(self):
-        result = self._parse(NEW_LISTING_HTML)
-        assert result["location"] == "SoMa"
-
-    def test_bedrooms(self):
-        result = self._parse(NEW_LISTING_HTML)
-        assert result["bedrooms"] == "1"
-
-    def test_sqft(self):
-        result = self._parse(NEW_LISTING_HTML)
-        assert result["sqft"] == "550"
-
-    def test_url(self):
-        result = self._parse(NEW_LISTING_HTML)
-        assert "craigslist.org" in result["url"]
-
-    def test_date_posted(self):
-        result = self._parse(NEW_LISTING_HTML)
-        assert result["date_posted"] == "2024-01-16T08:00:00"
+def test_parse_cl_housing_returns_blanks_when_missing():
+    assert _parse_cl_housing("available now") == ("", "")
 
 
-# ---------------------------------------------------------------------------
-# scrape_craigslist_housing (network mocked)
-# ---------------------------------------------------------------------------
+def test_parse_apartments_placards_returns_rental_rows():
+    html = """
+    <article class="placard" data-url="https://www.apartments.com/demo">
+      <a class="js-placardTitle">The Tryon</a>
+      <div class="property-address">1100 Falls Creek Ln, Charlotte, NC 28209</div>
+      <div class="bedRentBox">
+        <span class="bedTextBox">1 Bed</span>
+        <span class="priceTextBox">$1,425</span>
+      </div>
+      <div class="bedRentBox">
+        <span class="bedTextBox">2 Beds</span>
+        <span class="priceTextBox">$1,875</span>
+      </div>
+    </article>
+    """
+    rows = _parse_apartments_placards(html, "2026-05-24T12:00:00+00:00", set())
 
-OLD_PAGE_HTML = f"""
-<html><body>
-  <ul id="search-results">
-    {OLD_LISTING_HTML}
-    {OLD_LISTING_HTML.replace('123', '124').replace('Sunny 2BR near BART', 'Bright Studio').replace('https://sfbay.craigslist.org/apa/123.html', 'https://sfbay.craigslist.org/apa/124.html')}
-  </ul>
-</body></html>
-"""
-
-NEW_PAGE_HTML = f"""
-<html><body>
-  <ul>
-    {NEW_LISTING_HTML}
-  </ul>
-</body></html>
-"""
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source"] == "apartments"
+    assert row["listing_type"] == "for_rent"
+    assert row["property_type"] == "apartment"
+    assert row["price"] == "1425"
+    assert row["bedrooms"] == "1"
+    assert row["city"] == "charlotte"
+    assert row["zip"] == "28209"
 
 
-class TestScrapeCraigslistHousing:
-    def test_returns_list(self, mocker):
-        mock_resp = mocker.MagicMock()
-        mock_resp.text = OLD_PAGE_HTML
-        mock_resp.raise_for_status = mocker.MagicMock()
-        mocker.patch("scraper.requests.get", return_value=mock_resp)
-        mocker.patch("scraper.time.sleep")  # don't actually wait
+def test_parse_marketplace_html_extracts_apartment_card():
+    html = """
+    <article class="property-card">
+      <a href="/apartments/charlotte-nc/sample">The Sample Flats</a>
+      <p>$1,425+ 1 Bed 1 Bath 750 Sq Ft</p>
+      <p>123 Camden Rd, Charlotte, NC 28203</p>
+    </article>
+    """
+    rows = _parse_marketplace_html(
+        html=html,
+        source="forrent",
+        base_url="https://www.forrent.com",
+        scraped_at="2026-05-24T12:00:00+00:00",
+        seen_urls=set(),
+    )
 
-        results = scrape_craigslist_housing(city="sfbay", max_pages=1)
-        assert isinstance(results, list)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source"] == "forrent"
+    assert row["listing_type"] == "for_rent"
+    assert row["property_type"] == "apartment"
+    assert row["price"] == "1425"
+    assert row["bedrooms"] == "1"
+    assert row["bathrooms"] == "1"
+    assert row["sqft"] == "750"
+    assert row["zip"] == "28203"
+    assert row["url"] == "https://www.forrent.com/apartments/charlotte-nc/sample"
 
-    def test_enriches_with_metadata(self, mocker):
-        mock_resp = mocker.MagicMock()
-        mock_resp.text = OLD_PAGE_HTML
-        mock_resp.raise_for_status = mocker.MagicMock()
-        mocker.patch("scraper.requests.get", return_value=mock_resp)
-        mocker.patch("scraper.time.sleep")
 
-        results = scrape_craigslist_housing(city="sfbay", max_pages=1)
-        for r in results:
-            assert r["source"] == "craigslist"
-            assert r["city"] == "sfbay"
-            assert "date_scraped" in r
+def test_active_sources_are_apartment_focused():
+    assert set(SCRAPE_SOURCES) == {
+        "apartments",
+        "apartmentguide",
+        "forrent",
+        "apartmentfinder",
+        "rent",
+        "padmapper",
+        "zumper",
+    }
 
-    def test_uses_new_structure_when_present(self, mocker):
-        mock_resp = mocker.MagicMock()
-        mock_resp.text = NEW_PAGE_HTML
-        mock_resp.raise_for_status = mocker.MagicMock()
-        mocker.patch("scraper.requests.get", return_value=mock_resp)
-        mocker.patch("scraper.time.sleep")
 
-        results = scrape_craigslist_housing(city="sfbay", max_pages=1)
-        assert len(results) == 1
-        assert "Modern Studio" in results[0]["title"]
+def test_scrape_charlotte_rentals_forces_rent_type(mocker):
+    redfin = mocker.patch("scraper.scrape_redfin_charlotte", return_value=[])
 
-    def test_handles_network_error_gracefully(self, mocker):
-        import requests as req
-        mocker.patch("scraper.requests.get", side_effect=req.RequestException("timeout"))
-        mocker.patch("scraper.time.sleep")
+    scrape_charlotte_rentals("redfin", listing_type="for_sale", max_pages=1)
 
-        results = scrape_craigslist_housing(city="sfbay", max_pages=2)
-        assert results == []
-
-    def test_stops_when_no_items_found(self, mocker):
-        empty_html = "<html><body><ul></ul></body></html>"
-        mock_resp = mocker.MagicMock()
-        mock_resp.text = empty_html
-        mock_resp.raise_for_status = mocker.MagicMock()
-        get_mock = mocker.patch("scraper.requests.get", return_value=mock_resp)
-        mocker.patch("scraper.time.sleep")
-
-        scrape_craigslist_housing(city="sfbay", max_pages=3)
-        # Should stop after first page since no items found
-        assert get_mock.call_count == 1
+    assert redfin.call_args.args[:2] == ("for_rent", 1)

@@ -1,5 +1,5 @@
 """
-Housing listing scrapers for Charlotte, NC and surrounding area.
+Rental listing scrapers for Charlotte, NC and surrounding area.
 
 Sources
 -------
@@ -8,7 +8,7 @@ Sources
 - Craigslist   : server-rendered HTML, plain requests
 - Zillow       : SeleniumBase UC -> __NEXT_DATA__ JSON
 - Realtor.com  : SeleniumBase UC -> JSON-LD CollectionPage
-- Apartments   : SeleniumBase UC -> placard DOM (rentals only)
+- Apartments   : SeleniumBase UC -> placard DOM
 
 Why SeleniumBase instead of Playwright?
 Playwright depends on the compiled `greenlet` extension, whose .pyd is
@@ -66,14 +66,13 @@ CHARLOTTE_AREAS: dict[str, str] = {
 }
 
 SCRAPE_SOURCES: dict[str, str] = {
-    "redfin":         "Redfin",
-    "zillow":         "Zillow",
-    "realtor":        "Realtor.com",
-    "craigslist":     "Craigslist",
-    "estately":       "Estately",
-    "apartments":     "Apartments.com",
-    "searchcharlotte": "SearchCharlotte (BHHS)",
-    "homes":          "Homes.com",
+    "apartments":       "Apartments.com",
+    "apartmentguide":   "ApartmentGuide",
+    "forrent":          "ForRent.com",
+    "apartmentfinder":  "Apartment Finder",
+    "rent":             "Rent.com",
+    "padmapper":        "PadMapper",
+    "zumper":           "Zumper",
 }
 
 # Curated Charlotte-area neighborhoods -> ZIP groups. Used by the
@@ -265,7 +264,7 @@ def _open_uc_session():
 # ---------------------------------------------------------------------------
 
 def scrape_redfin_charlotte(
-    listing_type: str = "for_sale",
+    listing_type: str = "for_rent",
     max_pages: int = 1,
     zip_codes: list[int] | None = None,
     min_price: int | None = None,
@@ -278,7 +277,8 @@ def scrape_redfin_charlotte(
     The GIS CSV endpoint doesn't honor min/max_price params reliably, so we
     fetch everything per ZIP and filter client-side at the end.
     """
-    status = "9" if listing_type == "for_sale" else "130"
+    listing_type = "for_rent"
+    status = "130"
     zips   = zip_codes if zip_codes is not None else list(CHARLOTTE_ZIP_REGIONS.keys())
     now    = datetime.now(timezone.utc).isoformat()
 
@@ -415,6 +415,316 @@ def _parse_redfin_csv(
 
 
 # ---------------------------------------------------------------------------
+# Apartment marketplace scrapers
+# ---------------------------------------------------------------------------
+
+_MARKETPLACE_SOURCES: dict[str, dict] = {
+    "apartmentguide": {
+        "label": "ApartmentGuide",
+        "base": "https://www.apartmentguide.com",
+        "url": "https://www.apartmentguide.com/apartments/North-Carolina/Charlotte/",
+        "browser": False,
+    },
+    "forrent": {
+        "label": "ForRent.com",
+        "base": "https://www.forrent.com",
+        "url": "https://www.forrent.com/find/nc/charlotte/apartment",
+        "browser": False,
+    },
+    "apartmentfinder": {
+        "label": "Apartment Finder",
+        "base": "https://www.apartmentfinder.com",
+        "url": "https://www.apartmentfinder.com/North-Carolina/Charlotte-Apartments",
+        "browser": False,
+    },
+    "rent": {
+        "label": "Rent.com",
+        "base": "https://www.rent.com",
+        "url": "https://www.rent.com/north-carolina/charlotte-apartments",
+        "browser": False,
+    },
+    "padmapper": {
+        "label": "PadMapper",
+        "base": "https://www.padmapper.com",
+        "url": "https://www.padmapper.com/apartments/charlotte-nc",
+        "browser": True,
+    },
+    "zumper": {
+        "label": "Zumper",
+        "base": "https://www.zumper.com",
+        "url": "https://www.zumper.com/apartments-for-rent/charlotte-nc",
+        "browser": True,
+    },
+}
+
+_STREET_RE = re.compile(
+    r"\b(\d{2,6}\s+[A-Z0-9][^,\n|]{2,80}?\b(?:"
+    r"St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Blvd|Boulevard|"
+    r"Way|Ct|Court|Cir|Circle|Pkwy|Parkway|Pl|Place|Ter|Terrace"
+    r")\.?)\b",
+    re.I,
+)
+
+
+def scrape_apartment_marketplace_charlotte(
+    source: str,
+    listing_type: str = "for_rent",
+    max_pages: int = 1,
+    min_price: int | None = None,
+    max_price: int | None = None,
+    progress_cb=None,
+) -> list[dict]:
+    """Scrape an apartment-focused marketplace with shared parsing rules."""
+    listing_type = "for_rent"
+    cfg = _MARKETPLACE_SOURCES[source]
+    now = datetime.now(timezone.utc).isoformat()
+    seen_urls: set[str] = set()
+
+    _emit_progress(progress_cb, 1, 1, "page 1")
+    html = _fetch_marketplace_html(cfg)
+    rows = _parse_marketplace_html(html, source, cfg["base"], now, seen_urls)
+    rows = _apply_price_filter(rows, min_price, max_price)
+    logger.info("[%s] total scraped: %d listings", source, len(rows))
+    return rows
+
+
+def _fetch_marketplace_html(cfg: dict) -> str:
+    """Fetch marketplace HTML, falling back to UC browser when needed."""
+    url = cfg["url"]
+    if not cfg.get("browser"):
+        try:
+            resp = requests.get(
+                url,
+                headers={
+                    **_HEADERS,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Referer": cfg["base"],
+                },
+                timeout=25,
+            )
+            if resp.status_code == 200 and len(resp.text) > 1000:
+                return resp.text
+            logger.warning("[%s] HTTP status %s; trying browser fallback", cfg["label"], resp.status_code)
+        except Exception as exc:
+            logger.warning("[%s] HTTP request failed; trying browser fallback: %s", cfg["label"], exc)
+
+    try:
+        with _open_uc_session() as sb:
+            sb.uc_open_with_reconnect(url, reconnect_time=_SB_RECONNECT)
+            sb.sleep(5)
+            return sb.get_page_source()
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        logger.error("[%s] browser fetch failed: %s", cfg["label"], exc)
+        return ""
+
+
+def _parse_marketplace_html(
+    html: str,
+    source: str,
+    base_url: str,
+    scraped_at: str,
+    seen_urls: set[str],
+) -> list[dict]:
+    soup = BeautifulSoup(html or "", "lxml")
+    out = _parse_marketplace_jsonld(soup, source, base_url, scraped_at, seen_urls)
+    out.extend(_parse_marketplace_cards(soup, source, base_url, scraped_at, seen_urls))
+    return out
+
+
+def _parse_marketplace_jsonld(
+    soup: BeautifulSoup,
+    source: str,
+    base_url: str,
+    scraped_at: str,
+    seen_urls: set[str],
+) -> list[dict]:
+    out: list[dict] = []
+    for script in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(script.string or "")
+        except Exception:
+            continue
+        for item in _iter_jsonld_items(data):
+            row = _row_from_marketplace_json(item, source, base_url, scraped_at, seen_urls)
+            if row:
+                out.append(row)
+    return out
+
+
+def _iter_jsonld_items(data):
+    if isinstance(data, list):
+        for item in data:
+            yield from _iter_jsonld_items(item)
+        return
+    if not isinstance(data, dict):
+        return
+    if data.get("@type") in {"ApartmentComplex", "Apartment", "Residence", "Product", "Offer"}:
+        yield data
+    for key in ("itemListElement", "mainEntity", "offers", "@graph"):
+        value = data.get(key)
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict) and "item" in item:
+                    item = item["item"]
+                yield from _iter_jsonld_items(item)
+        elif isinstance(value, dict):
+            yield from _iter_jsonld_items(value.get("item", value))
+
+
+def _row_from_marketplace_json(
+    item: dict,
+    source: str,
+    base_url: str,
+    scraped_at: str,
+    seen_urls: set[str],
+) -> dict | None:
+    name = str(item.get("name") or "").strip()
+    url = str(item.get("url") or item.get("@id") or "").strip()
+    if not url:
+        return None
+    if not url.startswith("http"):
+        url = base_url + (url if url.startswith("/") else f"/{url}")
+    if url in seen_urls:
+        return None
+
+    address_obj = item.get("address") if isinstance(item.get("address"), dict) else {}
+    street = str(address_obj.get("streetAddress") or "").strip()
+    city_raw = str(address_obj.get("addressLocality") or "Charlotte").strip()
+    state = str(address_obj.get("addressRegion") or "NC").strip()
+    zip_clean = _extract_zip(address_obj.get("postalCode"), name, url)
+    text = " ".join(str(v) for v in (name, street, city_raw, zip_clean, item.get("description", "")) if v)
+    if "charlotte" not in text.lower() and not zip_clean.startswith("282"):
+        return None
+
+    seen_urls.add(url)
+    title = name or street or "Apartment"
+    return {
+        "title":         f"{title}{_DASH}{city_raw}, {state} {zip_clean}".rstrip(),
+        "price":         _extract_marketplace_price(item, text),
+        "location":      f"{street}, {city_raw}, {state} {zip_clean}".strip(", "),
+        "bedrooms":      _norm_beds(str(item.get("numberOfBedrooms") or "")),
+        "bathrooms":     _norm_baths(str(item.get("numberOfBathroomsTotal") or item.get("numberOfBathrooms") or "")),
+        "sqft":          _norm_sqft(str(item.get("floorSize", {}).get("value") if isinstance(item.get("floorSize"), dict) else "")),
+        "url":           url,
+        "date_posted":   "",
+        "date_scraped":  scraped_at,
+        "source":        source,
+        "city":          _norm_city(city_raw),
+        "zip":           zip_clean,
+        "listing_type":  "for_rent",
+        "property_type": "apartment",
+    }
+
+
+def _extract_marketplace_price(item: dict, text: str) -> str:
+    offers = item.get("offers")
+    candidates = offers if isinstance(offers, list) else [offers] if isinstance(offers, dict) else []
+    prices: list[int] = []
+    for offer in candidates:
+        for key in ("price", "lowPrice", "highPrice"):
+            try:
+                val = int(float(str(offer.get(key, "")).replace(",", "")))
+                if val > 0:
+                    prices.append(val)
+            except (ValueError, TypeError, AttributeError):
+                pass
+    if prices:
+        return str(min(prices))
+    pm = re.search(r"\$\s*([\d,]{3,5})(?:\+|\s*(?:-|to)\s*\$?[\d,]{3,5})?", text)
+    return pm.group(1).replace(",", "") if pm else ""
+
+
+def _parse_marketplace_cards(
+    soup: BeautifulSoup,
+    source: str,
+    base_url: str,
+    scraped_at: str,
+    seen_urls: set[str],
+) -> list[dict]:
+    out: list[dict] = []
+    cards = []
+    for selector in (
+        "article", "li", ".property-card", ".listing", ".listing-card",
+        "[data-testid*=property]", "[data-testid*=listing]",
+        "[class*=PropertyCard]", "[class*=ListingCard]", "[class*=placard]",
+    ):
+        cards.extend(soup.select(selector))
+
+    for card in cards:
+        text = card.get_text(" ", strip=True)
+        if len(text) < 25 or not re.search(r"\$[\d,]{3,5}", text):
+            continue
+        if not re.search(r"charlotte|282\d{2}", text, re.I):
+            continue
+        link = card.find("a", href=True)
+        if not link:
+            continue
+        url = link["href"].strip()
+        if not url or url.startswith(("#", "tel:", "mailto:")):
+            continue
+        if not url.startswith("http"):
+            url = base_url + (url if url.startswith("/") else f"/{url}")
+        if url in seen_urls:
+            continue
+
+        zip_clean = _extract_zip(text, url)
+        street = _extract_marketplace_street(text)
+        title = _clean_marketplace_title(link.get_text(" ", strip=True), street)
+        if not title:
+            title = street or "Apartment"
+
+        seen_urls.add(url)
+        out.append({
+            "title":         f"{title}{_DASH}Charlotte, NC {zip_clean}".rstrip(),
+            "price":         _extract_marketplace_price({}, text),
+            "location":      f"{street or title}, Charlotte, NC {zip_clean}".rstrip(),
+            "bedrooms":      _extract_marketplace_beds(text),
+            "bathrooms":     _extract_marketplace_baths(text),
+            "sqft":          _extract_marketplace_sqft(text),
+            "url":           url,
+            "date_posted":   "",
+            "date_scraped":  scraped_at,
+            "source":        source,
+            "city":          "charlotte",
+            "zip":           zip_clean,
+            "listing_type":  "for_rent",
+            "property_type": "apartment",
+        })
+    return out
+
+
+def _extract_marketplace_beds(text: str) -> str:
+    if re.search(r"\bstu(?:dio)?\b", text, re.I):
+        return "0"
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:bd|bed|beds|bedroom|bedrooms)\b", text, re.I)
+    return _norm_beds(m.group(1) if m else "")
+
+
+def _extract_marketplace_baths(text: str) -> str:
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:ba|bath|baths|bathroom|bathrooms)\b", text, re.I)
+    return _norm_baths(m.group(1) if m else "")
+
+
+def _extract_marketplace_sqft(text: str) -> str:
+    m = re.search(r"([\d,]+)\s*(?:sq\.?\s*ft|sqft|ft2)\b", text, re.I)
+    return _norm_sqft(m.group(1) if m else "")
+
+
+def _extract_marketplace_street(text: str) -> str:
+    m = _STREET_RE.search(text)
+    return re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+
+
+def _clean_marketplace_title(raw: str, street: str) -> str:
+    title = re.sub(r"\s+", " ", raw or "").strip()
+    if not title or title.lower() in {"view property", "check availability", "quick look"}:
+        return street
+    return title[:120]
+
+
+# ---------------------------------------------------------------------------
 # Realtor.com scraper (SeleniumBase UC + JSON-LD)
 # ---------------------------------------------------------------------------
 
@@ -439,7 +749,7 @@ _REALTOR_METRO_CITIES = [
 
 
 def scrape_realtor_charlotte(
-    listing_type: str = "for_sale",
+    listing_type: str = "for_rent",
     max_pages: int = 3,
     min_price: int | None = None,
     max_price: int | None = None,
@@ -452,7 +762,8 @@ def scrape_realtor_charlotte(
     we cover the full metro area — not just the Charlotte city-limits page.
     Price filter is pushed into the URL path so every result is in-band.
     """
-    path_prefix = "realestateandhomes-search" if listing_type == "for_sale" else "apartments"
+    listing_type = "for_rent"
+    path_prefix = "apartments"
     now = datetime.now(timezone.utc).isoformat()
 
     if min_price is not None or max_price is not None:
@@ -819,7 +1130,7 @@ _ZILLOW_BASE = "https://www.zillow.com"
 
 
 def scrape_zillow_charlotte(
-    listing_type: str = "for_sale",
+    listing_type: str = "for_rent",
     max_pages: int = 1,
     min_price: int | None = None,
     max_price: int | None = None,
@@ -844,7 +1155,8 @@ def scrape_zillow_charlotte(
         decide whether to mark them as scraped or leave them at the front of
         the queue for the next run.
     """
-    path_prefix = "homes/for_rent" if listing_type == "for_rent" else "homes"
+    listing_type = "for_rent"
+    path_prefix = "homes/for_rent"
     now = datetime.now(timezone.utc).isoformat()
     zips = zip_subset if zip_subset is not None else list(CHARLOTTE_ZIP_REGIONS.keys())
 
@@ -1028,12 +1340,12 @@ def scrape_apartments_charlotte(
     """
     Scrape Apartments.com for Charlotte, NC rentals.
 
-    Apartments.com only carries rentals — `for_sale` returns an empty list.
+    Apartments.com only carries rentals.
     Uses SeleniumBase UC to load each search page, then parses each
     `<article class="placard">` block in the rendered DOM.
     """
     if listing_type != "for_rent":
-        logger.info("[apartments] only supports for_rent; skipping for_sale request")
+        logger.info("[apartments] only supports rentals; skipping non-rental request")
         return []
 
     now = datetime.now(timezone.utc).isoformat()
@@ -1145,194 +1457,6 @@ def _parse_apartments_placards(
 
 
 # ---------------------------------------------------------------------------
-# Homes.com scraper (SeleniumBase UC + __NEXT_DATA__ / DOM)
-# ---------------------------------------------------------------------------
-#
-# Homes.com is owned by CoStar and has Cloudflare protection, so we use
-# SeleniumBase UC (same as Zillow/Realtor).  We target the condo/townhome
-# search URL per-ZIP and use fresh browser sessions to avoid bot blocks.
-#
-# Default ZIP set focuses on South End and adjacent Charlotte neighborhoods:
-#   28203 – South End / LoSo / Dilworth (core)
-#   28202 – Uptown / 4th Ward (luxury condos)
-#   28209 – South Dilworth / Myers Park corridor
-#   28208 – Wilmore / Seversville (adjacent west)
-#   28204 – Elizabeth / Midtown (adjacent east)
-#   28207 – Myers Park / Eastover
-#   28206 – Optimist Park / NoDa south
-#   28205 – Plaza Midwood / NoDa
-
-_HOMES_BASE = "https://www.homes.com"
-
-# City-level search URLs — Homes.com does not support per-ZIP search pages.
-# Condos + townhomes are scraped separately then merged.
-_HOMES_SEARCH_PATHS = ["condos", "townhomes"]
-
-
-def scrape_homes_charlotte(
-    listing_type: str = "for_sale",
-    max_pages: int = 2,
-    min_price: int | None = None,
-    max_price: int | None = None,
-    progress_cb=None,
-    zip_subset: list[int] | None = None,  # unused — kept for API compat
-) -> list[dict]:
-    """
-    Scrape Homes.com (CoStar) for Charlotte metro condo/townhome listings.
-
-    Only scrapes for-sale — Apartments.com already covers rentals.
-    Uses city-level URLs (homes.com/charlotte-nc/condos/ and /townhomes/)
-    since Homes.com doesn't support per-ZIP search pages.
-    """
-    if listing_type != "for_sale":
-        logger.info("[homes] only supports for_sale; skipping for_rent")
-        return []
-
-    now = datetime.now(timezone.utc).isoformat()
-
-    price_qs = ""
-    if min_price is not None or max_price is not None:
-        parts = []
-        if min_price is not None:
-            parts.append(f"minprice={min_price}")
-        if max_price is not None:
-            parts.append(f"maxprice={max_price}")
-        price_qs = "?" + "&".join(parts)
-
-    all_listings: list[dict] = []
-    seen_urls:    set[str]   = set()
-
-    total_steps = len(_HOMES_SEARCH_PATHS) * max_pages
-    step = 0
-
-    for prop_path in _HOMES_SEARCH_PATHS:
-        prop_type_hint = "condo" if prop_path == "condos" else "townhouse"
-        try:
-            with _open_uc_session() as sb:
-                for page in range(1, max_pages + 1):
-                    step += 1
-                    _emit_progress(progress_cb, step, total_steps,
-                                   f"{prop_path} p{page}")
-                    page_seg = "" if page == 1 else f"p{page}/"
-                    url = (
-                        f"{_HOMES_BASE}/charlotte-nc/{prop_path}/"
-                        f"{page_seg}{price_qs}"
-                    )
-                    try:
-                        sb.uc_open_with_reconnect(url, reconnect_time=_SB_RECONNECT)
-                        sb.sleep(4)
-                    except Exception as exc:
-                        logger.warning("[homes] %s p%d nav failed: %s",
-                                       prop_path, page, exc)
-                        break
-
-                    html = sb.get_page_source()
-                    if "Access denied" in html or "challenge" in html[:1000].lower():
-                        logger.warning("[homes] %s p%d bot-blocked", prop_path, page)
-                        break
-
-                    rows = _parse_homes_dom(html, listing_type, now, seen_urls,
-                                            prop_type_hint)
-                    if not rows:
-                        logger.info("[homes] %s p%d: no listings — stopping",
-                                    prop_path, page)
-                        break
-                    all_listings.extend(rows)
-                    logger.info("[homes] %s p%d: %d listings (total %d)",
-                                prop_path, page, len(rows), len(all_listings))
-                    time.sleep(random.uniform(2.0, 3.5))
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            logger.error("[homes] %s session error: %s", prop_path, exc)
-
-    all_listings = _apply_price_filter(all_listings, min_price, max_price)
-    logger.info("[homes] total scraped: %d listings", len(all_listings))
-    return all_listings
-
-
-def _parse_homes_dom(
-    html: str,
-    listing_type: str,
-    scraped_at: str,
-    seen_urls: set[str],
-    prop_type_hint: str = "condo",
-) -> list[dict]:
-    """Parse Homes.com search result page using article.search-placard cards."""
-    soup  = BeautifulSoup(html, "lxml")
-    cards = soup.select("article.search-placard")
-
-    out: list[dict] = []
-    for card in cards:
-        # URL + address from first image anchor aria-label
-        a = card.find("a", href=True)
-        if not a:
-            continue
-        href = a["href"].strip()
-        if not href.startswith("http"):
-            href = _HOMES_BASE + href
-        if href in seen_urls:
-            continue
-
-        # Address from aria-label: "3109 Marlborough Rd, Charlotte, NC 28208"
-        addr_raw = a.get("aria-label", "") or a.get("title", "")
-        m_addr = re.match(
-            r"^(.+?),\s*([^,]+),\s*NC\s+(\d{5})", addr_raw
-        )
-        if m_addr:
-            street    = m_addr.group(1).strip()
-            city_raw  = m_addr.group(2).strip()
-            zip_clean = m_addr.group(3)
-        else:
-            # Fallback: parse card text
-            txt_full = card.get_text(" ", strip=True)
-            m2 = re.search(r"(\d{5})", txt_full)
-            zip_clean = m2.group(1) if m2 else ""
-            street, city_raw = addr_raw.split(",")[0].strip(), "Charlotte"
-
-        # Price
-        price_el  = card.select_one(".price-container")
-        price_raw = ""
-        if price_el:
-            pm = re.search(r"\$([\d,]+)", price_el.get_text())
-            price_raw = pm.group(1).replace(",", "") if pm else ""
-
-        # Beds / baths / sqft from .detailed-info-container
-        info_el  = card.select_one(".detailed-info-container")
-        info_txt = info_el.get_text(" ", strip=True) if info_el else card.get_text(" ", strip=True)
-        beds_m = re.search(r"(\d+)\s*Bed", info_txt, re.I)
-        bath_m = re.search(r"([\d.]+)\s*Bath", info_txt, re.I)
-        sqft_m = re.search(r"([\d,]+)\s*Sq\s*Ft", info_txt, re.I)
-
-        # Property type: inherit hint (condos page → condo, townhomes page → townhouse)
-        # Override if text explicitly mentions townhome/townhouse
-        full_txt  = card.get_text(" ", strip=True)
-        prop_type = "townhouse" if re.search(r"townhome|townhouse", full_txt, re.I) else prop_type_hint
-
-        if not street:
-            continue
-        seen_urls.add(href)
-        out.append({
-            "title":         f"{street}{_DASH}{city_raw}, NC {zip_clean}".rstrip(),
-            "price":         price_raw,
-            "location":      f"{street}, {city_raw}, NC {zip_clean}".rstrip(),
-            "bedrooms":      _norm_beds(beds_m.group(1) if beds_m else ""),
-            "bathrooms":     _norm_baths(bath_m.group(1) if bath_m else ""),
-            "sqft":          _norm_sqft(sqft_m.group(1).replace(",", "") if sqft_m else ""),
-            "url":           href,
-            "date_posted":   "",
-            "date_scraped":  scraped_at,
-            "source":        "homes",
-            "city":          _norm_city(city_raw),
-            "zip":           zip_clean,
-            "listing_type":  listing_type,
-            "property_type": prop_type,
-        })
-
-    return out
-
-
-# ---------------------------------------------------------------------------
 # Estately scraper (plain requests + BS4 — no bot protection)
 # ---------------------------------------------------------------------------
 
@@ -1340,13 +1464,14 @@ _ESTATELY_BASE = "https://www.estately.com"
 
 
 def scrape_estately_charlotte(
-    listing_type: str = "for_sale",
+    listing_type: str = "for_rent",
     max_pages: int = 5,
     min_price: int | None = None,
     max_price: int | None = None,
     progress_cb=None,
 ) -> list[dict]:
     """Scrape Estately for Charlotte, NC listings (server-rendered HTML)."""
+    listing_type = "for_rent"
     base_url = f"{_ESTATELY_BASE}/NC/Charlotte"
     qs_parts: list[str] = []
     if listing_type == "for_rent":
@@ -1469,14 +1594,15 @@ _CL_BASE = "https://charlotte.craigslist.org"
 
 
 def scrape_craigslist_charlotte(
-    listing_type: str = "for_sale",
+    listing_type: str = "for_rent",
     max_pages: int = 3,
     min_price: int | None = None,
     max_price: int | None = None,
     progress_cb=None,
 ) -> list[dict]:
     """Scrape Craigslist Charlotte for housing listings."""
-    search_path = "/search/apa" if listing_type == "for_rent" else "/search/rea"
+    listing_type = "for_rent"
+    search_path = "/search/apa"
     now = datetime.now(timezone.utc).isoformat()
 
     session = requests.Session()
@@ -1628,158 +1754,12 @@ def _parse_cl_housing(text: str) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# SearchCharlotte.com (Berkshire Hathaway / BoomTown IDX) scraper
-# ---------------------------------------------------------------------------
-#
-# Server-rendered HTML, no bot protection. 10 listings per page, paginate
-# with ?pageIndex=N. 27k+ active listings, so even max_pages=30 only pulls
-# ~300 of them. URL format already contains the ZIP code:
-#   /homes/{street-slug}/{city}/NC/{zip}/{mls_id}/
-
-_SC_BASE = "https://www.searchcharlotte.com"
-_SC_RESULTS = f"{_SC_BASE}/results-gallery/?status=A"
-_SC_URL_RE = re.compile(
-    r"/homes/([^/]+)/([^/]+)/([A-Z]{2})/(\d{5})/(\d+)/?"
-)
-
-
-def scrape_searchcharlotte(
-    listing_type: str = "for_sale",
-    max_pages: int = 5,
-    min_price: int | None = None,
-    max_price: int | None = None,
-    progress_cb=None,
-) -> list[dict]:
-    """
-    Scrape SearchCharlotte.com (BHHS Carolinas' IDX) for active listings.
-
-    Server-rendered HTML, no bot protection. Pushes price filter to the
-    URL when given (BoomTown convention: &priceMin=...&priceMax=...).
-    """
-    if listing_type != "for_sale":
-        logger.info("[searchcharlotte] only supports for_sale; skipping for_rent")
-        return []
-
-    now = datetime.now(timezone.utc).isoformat()
-    session = requests.Session()
-    session.headers.update({
-        **_HEADERS,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    })
-
-    price_qs = ""
-    if min_price is not None:
-        price_qs += f"&priceMin={min_price}"
-    if max_price is not None:
-        price_qs += f"&priceMax={max_price}"
-
-    all_listings: list[dict] = []
-    seen_urls:    set[str]   = set()
-
-    for pg in range(1, max_pages + 1):
-        _emit_progress(progress_cb, pg, max_pages, f"page {pg}")
-        url = _SC_RESULTS + price_qs + (f"&pageIndex={pg}" if pg > 1 else "")
-        try:
-            resp = session.get(url, timeout=20)
-        except Exception as exc:
-            logger.error("[searchcharlotte] request failed page %d: %s", pg, exc)
-            break
-        if resp.status_code != 200:
-            logger.warning("[searchcharlotte] status %d on page %d", resp.status_code, pg)
-            break
-
-        rows = _parse_searchcharlotte_cards(resp.text, now, seen_urls)
-        if not rows:
-            logger.info("[searchcharlotte] no cards on page %d — stopping", pg)
-            break
-        all_listings.extend(rows)
-        logger.info("[searchcharlotte] page %d: %d listings", pg, len(rows))
-        time.sleep(random.uniform(1.5, 3.0))
-
-    all_listings = _apply_price_filter(all_listings, min_price, max_price)
-    logger.info("[searchcharlotte] total scraped: %d listings", len(all_listings))
-    return all_listings
-
-
-def _parse_searchcharlotte_cards(
-    html: str,
-    scraped_at: str,
-    seen_urls: set[str],
-) -> list[dict]:
-    soup  = BeautifulSoup(html, "lxml")
-    cards = soup.select(".bt-listing-teaser")
-    out: list[dict] = []
-
-    for c in cards:
-        link = c.find("a", href=lambda h: bool(h and "/homes/" in h))
-        if not link:
-            continue
-        url = link.get("href", "").strip()
-        if not url or url in seen_urls:
-            continue
-
-        m = _SC_URL_RE.search(url)
-        if m:
-            street_slug, city_slug, state, zip_clean, _mls = m.groups()
-            street   = street_slug.replace("-", " ")
-            city_raw = city_slug.replace("-", " ")
-        else:
-            street, city_raw, state, zip_clean = "", "Charlotte", "NC", ""
-
-        # The .bt-cover__wrapper alt has the cleaner address text
-        cover = c.find(class_="bt-cover__wrapper")
-        addr_text = (cover.get("alt") if cover else "") or f"{street}, {city_raw}, {state} {zip_clean}"
-
-        price_el = c.select_one(".listing-card__price")
-        price_raw = ""
-        if price_el:
-            pm = re.search(r"\$([\d,]+)", price_el.get_text())
-            if pm:
-                price_raw = pm.group(1).replace(",", "")
-
-        # Meta text contains "2 beds 2 baths 1,309 sqft"
-        meta_text = c.get_text(" ", strip=True)
-        beds_m = re.search(r"(\d+)\s+beds?", meta_text, re.I)
-        bath_m = re.search(r"(\d+(?:\.\d)?)\s+baths?", meta_text, re.I)
-        sqft_m = re.search(r"([\d,]+)\s+sqft", meta_text, re.I)
-
-        # Property type isn't always exposed on the card; infer from MLS context
-        prop_type = ""
-        if "Condo" in meta_text:
-            prop_type = "condo"
-        elif "Townhouse" in meta_text or "Townhome" in meta_text:
-            prop_type = "townhouse"
-        elif sqft_m:
-            prop_type = "single family residence"
-
-        seen_urls.add(url)
-        out.append({
-            "title":         addr_text,
-            "price":         price_raw,
-            "location":      addr_text,
-            "bedrooms":      _norm_beds(beds_m.group(1)) if beds_m else "",
-            "bathrooms":     _norm_baths(bath_m.group(1)) if bath_m else "",
-            "sqft":          _norm_sqft(sqft_m.group(1)) if sqft_m else "",
-            "url":           url,
-            "date_posted":   "",
-            "date_scraped":  scraped_at,
-            "source":        "searchcharlotte",
-            "city":          _norm_city(city_raw),
-            "zip":           zip_clean,
-            "listing_type":  "for_sale",
-            "property_type": prop_type,
-        })
-
-    return out
-
-
-# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-def scrape_charlotte_houses(
-    source: str = "redfin",
-    listing_type: str = "for_sale",
+def scrape_charlotte_rentals(
+    source: str = "apartments",
+    listing_type: str = "for_rent",
     max_pages: int = 1,
     min_price: int | None = None,
     max_price: int | None = None,
@@ -1787,13 +1767,16 @@ def scrape_charlotte_houses(
     zip_subset: list[int] | None = None,
 ) -> list[dict]:
     """
-    Main entry point for scraping Charlotte, NC housing listings.
+    Main entry point for scraping Charlotte, NC rental listings.
 
     zip_subset is forwarded to the Zillow scraper only (rotation system).
     The Zillow scraper returns (listings, succeeded_zips); this wrapper
     strips the second element so callers get a plain list[dict].
     """
+    listing_type = "for_rent"
     kw = {"min_price": min_price, "max_price": max_price, "progress_cb": progress_cb}
+    if source in _MARKETPLACE_SOURCES:
+        return scrape_apartment_marketplace_charlotte(source, listing_type, max_pages, **kw)
     if source == "zillow":
         listings, _succeeded = scrape_zillow_charlotte(
             listing_type, max_pages, **kw, zip_subset=zip_subset
@@ -1807,8 +1790,8 @@ def scrape_charlotte_houses(
         return scrape_estately_charlotte(listing_type, max_pages, **kw)
     if source == "apartments":
         return scrape_apartments_charlotte(listing_type, max_pages, **kw)
-    if source == "searchcharlotte":
-        return scrape_searchcharlotte(listing_type, max_pages, **kw)
-    if source == "homes":
-        return scrape_homes_charlotte(listing_type, max_pages, **kw)
     return scrape_redfin_charlotte(listing_type, max_pages, **kw)
+
+
+# Backwards-compatible name for older imports/tests from the original housing app.
+scrape_charlotte_houses = scrape_charlotte_rentals

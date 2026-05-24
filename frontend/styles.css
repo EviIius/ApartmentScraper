@@ -1,5 +1,5 @@
 /* ============================================================
-   Charlotte House Finder – Stylesheet
+   Charlotte Apartment Finder - Stylesheet
    Dark theme default · Light theme via [data-theme="light"]
    ============================================================ */
 
@@ -449,23 +449,21 @@ a:hover { text-decoration: underline; }
 }
 
 /* Per-source tinted gradients */
-.card-img.src-redfin          { background: linear-gradient(145deg, #3d1515, #1a1d27); }
-.card-img.src-zillow           { background: linear-gradient(145deg, #0d2d1a, #1a1d27); }
-.card-img.src-realtor          { background: linear-gradient(145deg, #3d2500, #1a1d27); }
-.card-img.src-craigslist       { background: linear-gradient(145deg, #1e1040, #1a1d27); }
-.card-img.src-estately         { background: linear-gradient(145deg, #1a1060, #1a1d27); }
 .card-img.src-apartments       { background: linear-gradient(145deg, #3d0d20, #1a1d27); }
-.card-img.src-searchcharlotte  { background: linear-gradient(145deg, #0d2d2d, #1a1d27); }
-.card-img.src-homes            { background: linear-gradient(145deg, #2d1a0a, #1a1d27); }
+.card-img.src-apartmentguide   { background: linear-gradient(145deg, #0d2d2d, #1a1d27); }
+.card-img.src-forrent          { background: linear-gradient(145deg, #1e1040, #1a1d27); }
+.card-img.src-apartmentfinder  { background: linear-gradient(145deg, #3d2500, #1a1d27); }
+.card-img.src-rent             { background: linear-gradient(145deg, #0d2d1a, #1a1d27); }
+.card-img.src-padmapper        { background: linear-gradient(145deg, #1a1060, #1a1d27); }
+.card-img.src-zumper           { background: linear-gradient(145deg, #3d1515, #1a1d27); }
 
-[data-theme="light"] .card-img.src-redfin         { background: linear-gradient(145deg, #fde8e8, #f8d0d0); }
-[data-theme="light"] .card-img.src-zillow          { background: linear-gradient(145deg, #d4edda, #bde0c7); }
-[data-theme="light"] .card-img.src-realtor         { background: linear-gradient(145deg, #fff3cd, #fde8b0); }
-[data-theme="light"] .card-img.src-craigslist      { background: linear-gradient(145deg, #e8d5f5, #d4b8ed); }
-[data-theme="light"] .card-img.src-estately        { background: linear-gradient(145deg, #d4d0f8, #b8b2f0); }
 [data-theme="light"] .card-img.src-apartments      { background: linear-gradient(145deg, #fde0ec, #f8c8da); }
-[data-theme="light"] .card-img.src-searchcharlotte { background: linear-gradient(145deg, #d0f4f4, #b0e8e8); }
-[data-theme="light"] .card-img.src-homes           { background: linear-gradient(145deg, #f5e8d8, #ead0b8); }
+[data-theme="light"] .card-img.src-apartmentguide  { background: linear-gradient(145deg, #d0f4f4, #b0e8e8); }
+[data-theme="light"] .card-img.src-forrent         { background: linear-gradient(145deg, #e8d5f5, #d4b8ed); }
+[data-theme="light"] .card-img.src-apartmentfinder { background: linear-gradient(145deg, #fff3cd, #fde8b0); }
+[data-theme="light"] .card-img.src-rent            { background: linear-gradient(145deg, #d4edda, #bde0c7); }
+[data-theme="light"] .card-img.src-padmapper       { background: linear-gradient(145deg, #d4d0f8, #b8b2f0); }
+[data-theme="light"] .card-img.src-zumper          { background: linear-gradient(145deg, #fde8e8, #f8d0d0); }
 
 .card-img-icon {
   font-size: 3rem;
@@ -664,14 +662,13 @@ a:hover { text-decoration: underline; }
   backdrop-filter: blur(6px);
   border: 1px solid rgba(255,255,255,.08);
 }
-.source-redfin          { background: rgba(220,50,50,.75);  color: #fff; }
-.source-zillow           { background: rgba(34,160,80,.75);  color: #fff; }
-.source-realtor          { background: rgba(220,120,0,.75);  color: #fff; }
-.source-craigslist       { background: rgba(100,80,200,.75); color: #fff; }
-.source-estately         { background: rgba(80,60,200,.75);  color: #fff; }
 .source-apartments       { background: rgba(200,40,100,.75); color: #fff; }
-.source-searchcharlotte  { background: rgba(0,150,120,.75);  color: #fff; }
-.source-homes            { background: rgba(160,100,40,.75); color: #fff; }
+.source-apartmentguide   { background: rgba(0,150,120,.75);  color: #fff; }
+.source-forrent          { background: rgba(100,80,200,.75); color: #fff; }
+.source-apartmentfinder  { background: rgba(220,120,0,.75);  color: #fff; }
+.source-rent             { background: rgba(34,160,80,.75);  color: #fff; }
+.source-padmapper        { background: rgba(80,60,200,.75);  color: #fff; }
+.source-zumper           { background: rgba(220,50,50,.75);  color: #fff; }
 
 .prop-tag {
   display: inline-flex;

@@ -21,31 +21,26 @@ from flask_cors import CORS
 
 from database import (
     clear_listings,
+    get_connection,
     get_listing_count,
     get_listings,
-    get_property_types,
     get_scrape_history,
-    get_zillow_zip_coverage,
-    get_zillow_zip_queue,
     init_db,
     log_scrape,
-    mark_zillow_zips_scraped,
     upsert_listings,
 )
 from scraper import (
     CHARLOTTE_AREAS,
     CHARLOTTE_NEIGHBORHOODS,
-    CHARLOTTE_ZIP_REGIONS,
     SCRAPE_SOURCES,
-    scrape_charlotte_houses,
-    scrape_zillow_charlotte,
+    scrape_charlotte_rentals,
 )
 
-# Fast sources — plain HTTP, no browser needed. Run by default ("all").
-_FAST_SOURCES    = ["redfin", "estately", "craigslist", "searchcharlotte"]
-# Browser sources — SeleniumBase UC, slower but covers anti-bot sites.
-_BROWSER_SOURCES = ["zillow", "realtor", "apartments", "homes"]
-# Everything — used when source == "all_full"
+# Fast apartment sources: plain HTTP first, browser fallback only when needed.
+_FAST_SOURCES    = ["apartmentguide", "forrent", "apartmentfinder", "rent"]
+# Browser apartment sources: SeleniumBase UC, slower but useful coverage.
+_BROWSER_SOURCES = ["apartments", "padmapper", "zumper"]
+# Everything: used when source == "all_full".
 _ALL_SOURCES     = _FAST_SOURCES + _BROWSER_SOURCES
 
 # Hard upper cap on pages per scrape — keep large since some sources iterate
@@ -99,8 +94,9 @@ def _run_scrape(
     max_price: int | None = None,
 ) -> None:
     global scrape_status
+    listing_type = "for_rent"
     started_at = datetime.now(timezone.utc).isoformat()
-    type_label = "for sale" if listing_type == "for_sale" else "for rent"
+    type_label = "for rent"
     price_label = ""
     if min_price is not None or max_price is not None:
         lo = f"${min_price:,}" if min_price is not None else "any"
@@ -111,10 +107,10 @@ def _run_scrape(
     # "all_full" — fast + browser sources (full coverage, slower)
     if source == "all":
         sources_to_run = _FAST_SOURCES
-        label = "All Fast Sources"
+        label = "Fast Apartment Sources"
     elif source == "all_full":
         sources_to_run = _ALL_SOURCES
-        label = "All Sources (incl. browser)"
+        label = "All Apartment Sources"
     else:
         sources_to_run = [source]
         label = SCRAPE_SOURCES.get(source, source)
@@ -165,40 +161,13 @@ def _run_scrape(
             return _cb
 
         try:
-            # Fast plain-HTTP sources can handle many more pages without
-            # slowing the scrape — give them a higher floor.
-            _SRC_MIN_PAGES = {"searchcharlotte": 25, "estately": 12, "redfin": 10}
-            src_max_pages = max(max_pages, _SRC_MIN_PAGES.get(src, 0))
+            src_max_pages = max_pages
 
-            # Zillow uses ZIP rotation: pick the oldest-scraped ZIPs this run
-            # so full coverage builds up across multiple runs without triggering
-            # Zillow's IP-level rate limiter on a single session.
-            zip_subset = None
-            if src == "zillow":
-                zip_subset = get_zillow_zip_queue(max_zips=5)
-                logger.info("[zillow] ZIP queue for this run: %s", zip_subset)
-
-            listings, succeeded_zips = (
-                scrape_zillow_charlotte(
-                    listing_type, src_max_pages,
-                    min_price=min_price, max_price=max_price,
-                    progress_cb=_make_cb(), zip_subset=zip_subset,
-                )
-                if src == "zillow"
-                else (
-                    scrape_charlotte_houses(
-                        src, listing_type, src_max_pages,
-                        min_price=min_price, max_price=max_price,
-                        progress_cb=_make_cb(),
-                    ),
-                    [],
-                )
+            listings = scrape_charlotte_rentals(
+                src, listing_type, src_max_pages,
+                min_price=min_price, max_price=max_price,
+                progress_cb=_make_cb(),
             )
-
-            # Mark only the ZIPs that returned results; blocked ones stay
-            # oldest so they get priority on the next run.
-            if src == "zillow" and succeeded_zips:
-                mark_zillow_zips_scraped(succeeded_zips)
 
             new_count = upsert_listings(listings)
             completed = datetime.now(timezone.utc).isoformat()
@@ -260,7 +229,7 @@ def api_listings():
     bathrooms     = request.args.get("bathrooms")     or None
     min_price     = request.args.get("min_price")     or None
     max_price     = request.args.get("max_price")     or None
-    listing_type  = request.args.get("listing_type")  or None
+    listing_type  = "for_rent"
     source        = request.args.get("source")        or None
     property_type = request.args.get("property_type") or None
     min_sqft      = request.args.get("min_sqft")      or None
@@ -302,7 +271,7 @@ def api_export_csv():
     bathrooms     = request.args.get("bathrooms")     or None
     min_price     = request.args.get("min_price")     or None
     max_price     = request.args.get("max_price")     or None
-    listing_type  = request.args.get("listing_type")  or None
+    listing_type  = "for_rent"
     source        = request.args.get("source")        or None
     property_type = request.args.get("property_type") or None
     min_sqft      = request.args.get("min_sqft")      or None
@@ -335,12 +304,6 @@ def api_export_csv():
     return response
 
 
-@app.route("/api/property-types", methods=["GET"])
-def api_property_types():
-    """Return distinct property types present in the database."""
-    return jsonify(get_property_types())
-
-
 @app.route("/api/scrape", methods=["POST"])
 def api_scrape():
     with _scrape_lock:
@@ -349,7 +312,7 @@ def api_scrape():
 
     body         = request.get_json(silent=True) or {}
     source       = body.get("source", "all_full")
-    listing_type = body.get("listing_type", "for_sale")
+    listing_type = "for_rent"
     max_pages    = min(int(body.get("max_pages", 5)), _MAX_PAGES_CAP)
 
     # Optional price filter — pushed down to source URLs where supported.
@@ -365,12 +328,9 @@ def api_scrape():
 
     if source not in ("all", "all_full") and source not in SCRAPE_SOURCES:
         return jsonify({"error": f"Unknown source '{source}'."}), 400
-    if listing_type not in ("for_sale", "for_rent"):
-        return jsonify({"error": f"Unknown listing_type '{listing_type}'."}), 400
-
     source_label = {
-        "all":      "All Fast Sources",
-        "all_full": "All Sources (incl. browser)",
+        "all":      "Fast Apartment Sources",
+        "all_full": "All Apartment Sources",
     }.get(source) or SCRAPE_SOURCES.get(source, source)
 
     thread = threading.Thread(
@@ -420,13 +380,6 @@ def api_neighborhoods():
         {"value": k, "label": v["label"], "zips": v["zips"]}
         for k, v in CHARLOTTE_NEIGHBORHOODS.items()
     ])
-
-
-@app.route("/api/zillow-zips", methods=["GET"])
-def api_zillow_zips():
-    """Return Zillow ZIP coverage — when each ZIP was last successfully scraped."""
-    return jsonify(get_zillow_zip_coverage())
-
 
 @app.route("/api/geocode-status", methods=["GET"])
 def api_geocode_status():

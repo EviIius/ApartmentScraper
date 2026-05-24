@@ -1,4 +1,4 @@
-/* app.js – Charlotte House Finder */
+/* app.js - Charlotte Apartment Finder */
 
 const API       = "";
 const PAGE_SIZE = 24;
@@ -77,11 +77,11 @@ function getListingCoords(listing) {
 function priceMarkerColor(priceStr) {
   const n = parseFloat(String(priceStr || "").replace(/,/g, ""));
   if (isNaN(n) || n === 0) return "#8b949e";
-  if (n < 300000) return "#22d3ee";
-  if (n < 400000) return "#4ade80";
-  if (n < 500000) return "#86efac";
-  if (n < 600000) return "#fbbf24";
-  if (n < 700000) return "#f97316";
+  if (n < 1200) return "#22d3ee";
+  if (n < 1600) return "#4ade80";
+  if (n < 2000) return "#86efac";
+  if (n < 2400) return "#fbbf24";
+  if (n < 3000) return "#f97316";
   return "#f87171";
 }
 
@@ -94,7 +94,7 @@ let state = {
   filterNeighborhood:  "",
   filterSearch:        "",
   filterZip:           "",
-  filterType:          "",
+  filterType:          "for_rent",
   filterBedrooms:      "",
   filterBathrooms:     "",
   filterMinPrice:      "",
@@ -102,7 +102,6 @@ let state = {
   filterMinSqft:       "",
   filterMaxSqft:       "",
   filterSource:        "",
-  filterPropertyType:  "",
   sortBy:              "",
   scraping:            false,
   pollTimer:           null,
@@ -214,16 +213,6 @@ async function loadNeighborhoods() {
   } catch { /* ignore */ }
 }
 
-async function loadPropertyTypes() {
-  try {
-    const types = await apiFetch("/api/property-types");
-    const sel = $("filter-property-type");
-    // Remove dynamic options (keep "All Types")
-    while (sel.options.length > 1) sel.remove(1);
-    types.forEach(t => sel.append(new Option(t, t)));
-  } catch { /* ignore */ }
-}
-
 // ── Filter params builder ─────────────────────────────────────
 function buildFilterParams(limit, offset) {
   const params = new URLSearchParams({ limit, offset });
@@ -231,7 +220,7 @@ function buildFilterParams(limit, offset) {
   if (state.filterZip)           params.set("zip_filter",    state.filterZip);
   if (state.filterCity)         params.set("city",          state.filterCity);
   if (state.filterNeighborhood) params.set("neighborhood",  state.filterNeighborhood);
-  if (state.filterType)         params.set("listing_type",  state.filterType);
+  params.set("listing_type", "for_rent");
   if (state.filterBedrooms)     params.set("bedrooms",      state.filterBedrooms);
   if (state.filterBathrooms)    params.set("bathrooms",     state.filterBathrooms);
   if (state.filterMinPrice)     params.set("min_price",     state.filterMinPrice);
@@ -239,7 +228,6 @@ function buildFilterParams(limit, offset) {
   if (state.filterMinSqft)      params.set("min_sqft",      state.filterMinSqft);
   if (state.filterMaxSqft)      params.set("max_sqft",      state.filterMaxSqft);
   if (state.filterSource)       params.set("source",        state.filterSource);
-  if (state.filterPropertyType) params.set("property_type", state.filterPropertyType);
   if (state.sortBy)             params.set("sort_by",       state.sortBy);
   return params;
 }
@@ -300,25 +288,23 @@ function buildCard(l) {
   const addrLine = parts[0] || l.title || "Untitled";
   const cityLine = parts[1] || "";
 
-  const typeBadge = l.listing_type === "for_rent"
-    ? `<span class="type-badge type-rent">For Rent</span>`
-    : `<span class="type-badge type-sale">For Sale</span>`;
+  const typeBadge = `<span class="type-badge type-rent">For Rent</span>`;
 
   const srcLabels = {
-    redfin: "Redfin", zillow: "Zillow", realtor: "Realtor.com",
-    craigslist: "Craigslist", estately: "Estately",
-    apartments: "Apartments.com", searchcharlotte: "SearchCharlotte",
-    homes: "Homes.com",
+    apartments: "Apartments.com",
+    apartmentguide: "ApartmentGuide",
+    forrent: "ForRent.com",
+    apartmentfinder: "Apartment Finder",
+    rent: "Rent.com",
+    padmapper: "PadMapper",
+    zumper: "Zumper",
   };
   const srcLabel = srcLabels[l.source] || l.source;
   const srcBadge = l.source
     ? `<span class="source-tag source-${esc(l.source)}">${esc(srcLabel)}</span>`
     : "";
 
-  const icon   = propIcon(l.property_type);
-  const propTag = l.property_type
-    ? `<span class="prop-tag">${icon} ${esc(l.property_type)}</span>`
-    : `<span class="prop-tag">${icon}</span>`;
+  const icon = propIcon(l.property_type || "apartment");
 
   const meta = [];
   if (l.bedrooms  && l.bedrooms  !== "N/A") meta.push(`<span class="meta-chip">🛏 ${esc(l.bedrooms)} bd</span>`);
@@ -349,7 +335,6 @@ function buildCard(l) {
     </div>
     <div class="card-details">
       <div class="card-meta">${meta.join("")}</div>
-      ${propTag}
     </div>
     <div class="card-footer">
       <span class="card-date">${dateStr}</span>
@@ -371,8 +356,7 @@ const TABLE_COLS = [
   { key: "bedrooms",      label: "Beds",         sortable: true  },
   { key: "bathrooms",     label: "Baths",        sortable: true  },
   { key: "sqft",          label: "Sqft",         sortable: true  },
-  { key: "property_type", label: "Type",         sortable: true  },
-  { key: "listing_type",  label: "Sale/Rent",    sortable: false },
+  { key: "listing_type",  label: "Lease",        sortable: false },
   { key: "source",        label: "Source",       sortable: true  },
   { key: "date_scraped",  label: "Scraped",      sortable: true  },
   { key: "url",           label: "Link",         sortable: false },
@@ -413,9 +397,13 @@ async function loadAndRenderTable() {
 
     const sorted = _tableSortListings(listings);
     const srcLabels = {
-      redfin: "Redfin", zillow: "Zillow", realtor: "Realtor.com",
-      craigslist: "Craigslist", estately: "Estately",
-      apartments: "Apartments.com", searchcharlotte: "SearchCharlotte", homes: "Homes.com",
+      apartments: "Apartments.com",
+      apartmentguide: "ApartmentGuide",
+      forrent: "ForRent.com",
+      apartmentfinder: "Apartment Finder",
+      rent: "Rent.com",
+      padmapper: "PadMapper",
+      zumper: "Zumper",
     };
 
     const thead = TABLE_COLS.map(c => {
@@ -429,9 +417,7 @@ async function loadAndRenderTable() {
     const tbody = sorted.map(l => {
       const addrParts = (l.title || "").split(" – ");
       const addr = addrParts[0] || l.title || "";
-      const typeLabel = l.listing_type === "for_rent"
-        ? `<span class="type-badge type-rent">Rent</span>`
-        : `<span class="type-badge type-sale">Sale</span>`;
+      const typeLabel = `<span class="type-badge type-rent">Rent</span>`;
       const srcBadge = l.source
         ? `<span class="source-tag source-${esc(l.source)}">${esc(srcLabels[l.source] || l.source)}</span>`
         : "";
@@ -446,7 +432,6 @@ async function loadAndRenderTable() {
         <td>${esc(l.bedrooms || "")}</td>
         <td>${esc(l.bathrooms || "")}</td>
         <td>${l.sqft && l.sqft !== "N/A" ? Number(l.sqft).toLocaleString() : ""}</td>
-        <td>${esc(l.property_type || "")}</td>
         <td>${typeLabel}</td>
         <td>${srcBadge}</td>
         <td>${fmtDate(l.date_scraped)}</td>
@@ -527,7 +512,7 @@ async function loadAndRenderMap() {
     // sources would otherwise appear as several scattered jittered pins.
     // Key on normalized address (strip unit formatting noise), keep the entry
     // with the most detail (prefer whichever has beds/baths/sqft filled in).
-    const SOURCE_PRIORITY = ["zillow","redfin","realtor","estately","searchcharlotte","homes","apartments","craigslist"];
+    const SOURCE_PRIORITY = ["apartments","apartmentguide","forrent","apartmentfinder","rent","zumper","padmapper"];
     function addrKey(l) {
       return (l.title || "").toLowerCase()
         .replace(/\s+/g, " ")
@@ -565,10 +550,13 @@ async function loadAndRenderMap() {
     _mapMarkers = [];
 
     const srcLabels = {
-      redfin: "Redfin", zillow: "Zillow", realtor: "Realtor.com",
-      craigslist: "Craigslist", estately: "Estately",
-      apartments: "Apartments.com", searchcharlotte: "SearchCharlotte",
-      homes: "Homes.com",
+      apartments: "Apartments.com",
+      apartmentguide: "ApartmentGuide",
+      forrent: "ForRent.com",
+      apartmentfinder: "Apartment Finder",
+      rent: "Rent.com",
+      padmapper: "PadMapper",
+      zumper: "Zumper",
     };
 
     dedupedListings.forEach(entry => {
@@ -675,7 +663,7 @@ function stopStopwatch() {
 // ── Scrape ────────────────────────────────────────────────────
 async function startScrape() {
   const source   = $("scrape-source").value;
-  const listType = $("scrape-type").value;
+  const listType = "for_rent";
   const maxPages = parseInt($("scrape-pages").value, 10) || 2;
   const minPrice = $("scrape-min-price").value ? parseInt($("scrape-min-price").value, 10) : null;
   const maxPrice = $("scrape-max-price").value ? parseInt($("scrape-max-price").value, 10) : null;
@@ -712,7 +700,6 @@ async function pollStatus() {
       stopStopwatch();
       state.offset = 0;
       await loadListings();
-      await loadPropertyTypes();
     }
   } catch { /* silently ignore */ }
 }
@@ -802,15 +789,15 @@ function buildExportParams() {
 function clearFilters() {
   const ids = [
     "filter-search", "filter-zip",
-    "filter-city", "filter-neighborhood", "filter-type", "filter-property-type",
+    "filter-city", "filter-neighborhood",
     "filter-sort", "filter-bedrooms", "filter-bathrooms", "filter-source",
     "filter-min-price", "filter-max-price", "filter-min-sqft", "filter-max-sqft",
   ];
   ids.forEach(id => { if ($(id)) $(id).value = ""; });
   Object.assign(state, {
-    filterSearch: "", filterZip: "", filterCity: "", filterNeighborhood: "", filterType: "",
+    filterSearch: "", filterZip: "", filterCity: "", filterNeighborhood: "", filterType: "for_rent",
     filterBedrooms: "", filterBathrooms: "", filterMinPrice: "", filterMaxPrice: "",
-    filterMinSqft: "", filterMaxSqft: "", filterSource: "", filterPropertyType: "",
+    filterMinSqft: "", filterMaxSqft: "", filterSource: "",
     sortBy: "", offset: 0,
   });
   loadListings();
@@ -847,8 +834,6 @@ function wireEvents() {
   const selFilters = [
     ["filter-city",          "filterCity"],
     ["filter-neighborhood",  "filterNeighborhood"],
-    ["filter-type",          "filterType"],
-    ["filter-property-type", "filterPropertyType"],
     ["filter-sort",          "sortBy"],
     ["filter-bedrooms",      "filterBedrooms"],
     ["filter-bathrooms",     "filterBathrooms"],
@@ -885,7 +870,6 @@ function wireEvents() {
       const res = await apiFetch("/api/listings", { method: "DELETE" });
       state.offset = 0;
       await loadListings();
-      await loadPropertyTypes();
       alert(`Deleted ${res.deleted.toLocaleString()} listing${res.deleted !== 1 ? "s" : ""}.`);
     } catch (err) {
       alert("Error clearing database: " + err.message);
@@ -911,7 +895,7 @@ async function init() {
   applyTheme(savedTheme);
 
   wireEvents();
-  await Promise.all([loadCities(), loadNeighborhoods(), loadPropertyTypes()]);
+  await Promise.all([loadCities(), loadNeighborhoods()]);
   await loadListings();
   try {
     const s = await apiFetch("/api/status");

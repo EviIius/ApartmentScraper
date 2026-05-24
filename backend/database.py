@@ -49,7 +49,7 @@ def init_db(db_path: str = DB_PATH) -> None:
                 source        TEXT,
                 city          TEXT,
                 zip           TEXT,
-                listing_type  TEXT    DEFAULT 'for_sale',
+                listing_type  TEXT    DEFAULT 'for_rent',
                 property_type TEXT,
                 created_at    TEXT    DEFAULT (datetime('now'))
             );
@@ -73,7 +73,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         )
         # Migrate older databases that are missing the new columns
         _add_column_if_missing(conn, "listings", "bathrooms",     "TEXT")
-        _add_column_if_missing(conn, "listings", "listing_type",  "TEXT DEFAULT 'for_sale'")
+        _add_column_if_missing(conn, "listings", "listing_type",  "TEXT DEFAULT 'for_rent'")
         _add_column_if_missing(conn, "listings", "property_type", "TEXT")
         _add_column_if_missing(conn, "listings", "zip",           "TEXT")
         _add_column_if_missing(conn, "listings", "lat",           "REAL")
@@ -151,7 +151,7 @@ def upsert_listings(listings: list[dict], db_path: str = DB_PATH) -> int:
                         listing.get("source"),
                         listing.get("city"),
                         listing.get("zip"),
-                        listing.get("listing_type", "for_sale"),
+                        listing.get("listing_type", "for_rent"),
                         listing.get("property_type"),
                     ),
                 )

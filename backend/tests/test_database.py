@@ -30,7 +30,7 @@ def db(tmp_path):
 def _sample_listing(**kwargs):
     base = {
         "title": "Cozy 2BR Apartment",
-        "price": "$1,800",
+        "price": "1800",
         "location": "Mission District",
         "bedrooms": "2",
         "sqft": "800",
@@ -39,6 +39,7 @@ def _sample_listing(**kwargs):
         "date_scraped": "2024-01-02T08:00:00",
         "source": "craigslist",
         "city": "sfbay",
+        "listing_type": "for_rent",
     }
     base.update(kwargs)
     return base
@@ -77,6 +78,14 @@ class TestUpsertListings:
         listings = [_sample_listing()]
         new_count = upsert_listings(listings, db_path=db)
         assert new_count == 1
+
+    def test_defaults_to_rental_listing_type(self, db):
+        listing = _sample_listing()
+        listing.pop("listing_type")
+        upsert_listings([listing], db_path=db)
+
+        rows = get_listings(db_path=db)
+        assert rows[0]["listing_type"] == "for_rent"
 
     def test_duplicate_url_ignored(self, db):
         listing = _sample_listing()
@@ -141,7 +150,7 @@ class TestGetListings:
     def test_filter_by_bedrooms(self, db):
         self._seed(db)
         results = get_listings(bedrooms="1", db_path=db)
-        assert len(results) == 2
+        assert len(results) == 3
 
     def test_limit_and_offset(self, db):
         self._seed(db)
@@ -153,6 +162,18 @@ class TestGetListings:
     def test_empty_db_returns_empty_list(self, db):
         results = get_listings(db_path=db)
         assert results == []
+
+    def test_filter_by_listing_type(self, db):
+        upsert_listings(
+            [
+                _sample_listing(url="u1", listing_type="for_rent"),
+                _sample_listing(url="u2", listing_type="for_sale"),
+            ],
+            db_path=db,
+        )
+        results = get_listings(listing_type="for_rent", db_path=db)
+        assert len(results) == 1
+        assert results[0]["url"] == "u1"
 
 
 # ---------------------------------------------------------------------------
